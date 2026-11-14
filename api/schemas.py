@@ -66,6 +66,12 @@ class ResetPasswordRequest(BaseModel):
     new_password: str
 
 
+class ResetPasswordWithCodeRequest(BaseModel):
+    email: str
+    code: str
+    new_password: str
+
+
 class CreateQuizSessionRequest(BaseModel):
     list_id: str
     questions: list[Question]

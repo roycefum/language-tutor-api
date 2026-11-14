@@ -90,6 +90,26 @@ def reset_password(access_token, refresh_token, new_password):
         raise AuthError(f"Password reset failed: {e}") from e
 
 
+def reset_password_with_code(email, code, new_password):
+    """
+    Sets a new password from the one-time code in the recovery email (the
+    "Reset Password" email template shows {{ .Token }}, not a link). The code is
+    checked first (verify_otp signs the fresh client in as that user), then the
+    password is changed on that same session. Two steps so a bad code gets one
+    fixed message, while a rejected password (too short, etc.) keeps Supabase's
+    reason. A fresh client for the same reason as reset_password() above.
+    """
+    session_client = create_client(url, key)
+    try:
+        session_client.auth.verify_otp({"email": email.strip(), "token": code.strip(), "type": "recovery"})
+    except Exception as e:
+        raise AuthError("That code is invalid or has expired. Request a new one.") from e
+    try:
+        session_client.auth.update_user({"password": new_password})
+    except Exception as e:
+        raise AuthError(f"Password reset failed: {e}") from e
+
+
 def delete_own_account(access_token):
     """
     Calls the delete_own_account() Postgres RPC — a SECURITY DEFINER

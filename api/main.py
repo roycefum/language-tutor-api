@@ -20,6 +20,7 @@ from api.schemas import (
     UpdateListPairsRequest,
     RequestPasswordResetRequest,
     ResetPasswordRequest,
+    ResetPasswordWithCodeRequest,
     UpdateProfileRequest,
     GenerateSampleListRequest,
 )
@@ -31,6 +32,7 @@ from auth.supabase_auth import (
     delete_own_account,
     request_password_reset,
     reset_password,
+    reset_password_with_code,
 )
 from api.deps import get_current_user_id, get_db_client, bearer_scheme
 from data.db import (
@@ -146,6 +148,12 @@ def route_request_password_reset(request: RequestPasswordResetRequest):
 @app.post("/reset-password")
 def route_reset_password(request: ResetPasswordRequest):
     reset_password(request.access_token, request.refresh_token, request.new_password)
+    return {"status": "password updated"}
+
+
+@app.post("/reset-password-with-code")
+def route_reset_password_with_code(request: ResetPasswordWithCodeRequest):
+    reset_password_with_code(request.email, request.code, request.new_password)
     return {"status": "password updated"}
 
 
