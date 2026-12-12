@@ -125,3 +125,10 @@ class GenerateSampleListRequest(BaseModel):
     source_language: str
     target_language: str
 
+
+class SpeakRequest(BaseModel):
+    # The word or short phrase to say, and the language it is in. The server
+    # normalises the text (trim, collapse spaces, NFC, lowercase) before use.
+    language: str
+    text: str
+

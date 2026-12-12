@@ -39,6 +39,7 @@ import re
 import sys
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
 import wave
 from concurrent.futures import ThreadPoolExecutor
@@ -50,6 +51,7 @@ from dotenv import load_dotenv  # noqa: E402
 
 load_dotenv(ROOT / ".env")
 
+from core.tts import trim_gemini_tail  # noqa: E402
 from core.varieties import VARIETY_BY_LANGUAGE  # noqa: E402
 
 REPORTS = ROOT / "tools" / "voice_reports"
@@ -70,7 +72,7 @@ WORDS = {
                 "comfortable", "women", "though", "island", "queue", "whose", "schedule"],
 }
 
-GOOGLE_LANGUAGE_CODES = {"Spanish": "es-ES", "French": "fr-FR", "Portuguese": "pt-PT", "English": "en-GB"}
+GOOGLE_LANGUAGE_CODES = {"Spanish": "es-ES", "French": "fr-FR", "Portuguese": "pt-PT", "English": "en-US"}
 
 # Gemini TTS rates in USD per 1M audio output tokens, from Google's pricing page:
 # (through 2026-12-31, from 2027-01-01).
@@ -105,19 +107,26 @@ def gemini_clip(client, model, voice, language, word, out_path):
     """One clip. Returns (seconds, output_tokens)."""
     from google.genai import types
 
-    variety = VARIETY_BY_LANGUAGE.get(language, language)
-    prompt = f"Read aloud in {variety}, clearly, saying only this and nothing else: {word}"
-    response = client.models.generate_content(
-        model=model,
-        contents=prompt,
-        config=types.GenerateContentConfig(
-            response_modalities=["AUDIO"],
-            speech_config=types.SpeechConfig(
-                voice_config=types.VoiceConfig(prebuilt_voice_config=types.PrebuiltVoiceConfig(voice_name=voice))
-            ),
+    # Send the bare word and name the language with language_code. Any spoken-style instruction in
+    # the text ("read aloud in ...") gets spoken too: measured 5-6 s and ~140 tokens for one word,
+    # against 0.4-0.8 s and 5-16 tokens for the bare word.
+    config = types.GenerateContentConfig(
+        response_modalities=["AUDIO"],
+        speech_config=types.SpeechConfig(
+            language_code=GOOGLE_LANGUAGE_CODES[language],
+            voice_config=types.VoiceConfig(prebuilt_voice_config=types.PrebuiltVoiceConfig(voice_name=voice)),
         ),
     )
+    for attempt in range(5):  # free-tier quota (429) comes in bursts; back off and retry
+        try:
+            response = client.models.generate_content(model=model, contents=word, config=config)
+            break
+        except Exception as error:
+            if "429" not in str(error) or attempt == 4:
+                raise
+            time.sleep(8 * (attempt + 1))
     pcm = response.candidates[0].content.parts[0].inline_data.data
+    pcm, _ = trim_gemini_tail(pcm)
     # Gemini TTS returns raw 16-bit mono PCM at 24 kHz; wrap it so browsers can play it.
     with wave.open(str(out_path), "wb") as wav:
         wav.setnchannels(1)
@@ -308,7 +317,7 @@ def build_html(label, languages, voices, results, cost_lines):
                         flag = f' <span class="flag">long: {r["seconds"]:.1f}s</span>'
                     dur = f" {r['seconds']:.1f}s" if r["seconds"] else ""
                     cells.append(
-                        f'<td><audio controls preload="none" src="{esc(r["file"])}"></audio>'
+                        f'<td><audio controls preload="none" src="{urllib.parse.quote(r["file"])}"></audio>'
                         f'<small>{dur}{flag}</small></td>')
             rows.append(f"<tr><th class='word'>{esc(word)}</th>{''.join(cells)}</tr>")
         sections.append(

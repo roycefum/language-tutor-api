@@ -6,6 +6,11 @@ from datetime import datetime, timedelta, timezone
 
 from core.sample_list_generator import generate_sample_pairs
 from core.sample_lists import SAMPLE_CATEGORY_META, STARTER_CATEGORIES, category_name
+from core.exceptions import TTSLimitError
+from core.tts import (
+    DAILY_REQUEST_LIMIT, PER_USER_DAILY_LIMIT, TTS_VOICE,
+    clip_key, normalise_text, synthesize,
+)
 from data.models import VocabListMeta
 
 load_dotenv()
@@ -677,3 +682,85 @@ def delete_all_user_data(client, user_id):
     client.table("vocab_lists").delete().eq("user_id", user_id).execute()
     client.table("quiz_sessions").delete().eq("user_id", user_id).execute()
     client.table("quiz_attempts").delete().eq("user_id", user_id).execute()
+
+
+# ============================================================
+# TEXT-TO-SPEECH CLIPS — shared across users, no user id on the clip
+# ============================================================
+
+TTS_BUCKET = "tts"
+
+
+def get_anon_client() -> Client:
+    """A client with no user (anon key): enough to look up existing clips, which anyone may read."""
+    return create_client(url, key)
+
+
+def find_tts_clip(client, clip_id):
+    """The cached clip row for this key, or None."""
+    result = client.table("tts_clips").select("key, path, seconds").eq("key", clip_id).limit(1).execute()
+    return result.data[0] if result.data else None
+
+
+def tts_clip_url(client, path):
+    return client.storage.from_(TTS_BUCKET).get_public_url(path)
+
+
+def get_tts_usage(client):
+    """Today's request counts (Pacific day, like Gemini's quota): this user's typed-word requests, and everyone's total."""
+    rows = client.rpc("tts_usage_today").execute().data
+    row = rows[0] if isinstance(rows, list) and rows else (rows or {})
+    return {
+        "user": row.get("user_count") or 0,
+        "total": row.get("total_count") or 0,
+    }
+
+
+def get_or_create_tts_clip(client, user_id, language, text):
+    """
+    The cached clip for this word, generating it once if it doesn't exist.
+    Returns {"key", "url", "cached"}. Normalises the text first so "Pão ",
+    "pão" and "PÃO" share one clip (accents are kept). Raises ValueError for
+    unusable text or language, TTSLimitError when a generation limit is used
+    up, and (from core.tts) TTSQuotaError / GeminiAPIError when Gemini itself
+    fails or is over its quota. Both limits count every Gemini attempt,
+    failed or not, because Gemini's own quota does.
+    """
+    from core.tts import LANGUAGE_CODES, MAX_TEXT_CHARS
+
+    if language not in LANGUAGE_CODES:
+        raise ValueError("Unsupported language")
+    text = normalise_text(text)
+    if not text:
+        raise ValueError("Nothing to say")
+    if len(text) > MAX_TEXT_CHARS:
+        raise ValueError(f"Text is too long (max {MAX_TEXT_CHARS} characters)")
+
+    clip_id = clip_key(language, text)
+    existing = find_tts_clip(client, clip_id)
+    if existing:
+        return {"key": clip_id, "url": tts_clip_url(client, existing["path"]), "cached": True}
+
+    usage = get_tts_usage(client)
+    if usage["total"] >= DAILY_REQUEST_LIMIT:
+        raise TTSLimitError("New audio can't be generated right now. Try again tomorrow.")
+    if usage["user"] >= PER_USER_DAILY_LIMIT:
+        raise TTSLimitError("You've reached today's limit for new audio. Try again tomorrow.")
+
+    client.table("tts_requests").insert({"user_id": user_id}).execute()
+    wav, seconds = synthesize(language, text)
+
+    path = f"{language}/{clip_id}.wav"
+    try:
+        client.storage.from_(TTS_BUCKET).upload(path, wav, {"content-type": "audio/wav", "upsert": "false"})
+    except Exception as exc:  # noqa: BLE001
+        # Two people tapping the same new word at once: the other upload won, and its file is identical in effect.
+        if "exist" not in str(exc).lower() and "duplicate" not in str(exc).lower() and "409" not in str(exc):
+            raise
+    client.table("tts_clips").upsert(
+        {"key": clip_id, "language": language, "voice": TTS_VOICE, "text": text, "path": path, "seconds": round(seconds, 2)},
+        on_conflict="key",
+        ignore_duplicates=True,
+    ).execute()
+    return {"key": clip_id, "url": tts_clip_url(client, path), "cached": False}
+

@@ -5,7 +5,8 @@ from fastapi.security import HTTPAuthorizationCredentials
 from core.question_generator import generate_question_batch, analyze_last_quiz, split_quiz_evidence
 from core.sample_lists import SAMPLE_CATEGORY_META, STARTER_CATEGORIES, category_name, essentials_for
 from core.sample_list_generator import generate_sample_pairs
-from core.exceptions import GeminiAPIError, AuthError
+from core.exceptions import GeminiAPIError, AuthError, TTSLimitError
+from core.tts import TTSQuotaError, LANGUAGE_CODES, clip_key, normalise_text
 from data.models import VocabListMeta
 from api.schemas import (
     GenerateQuestionsRequest,
@@ -23,6 +24,7 @@ from api.schemas import (
     ResetPasswordWithCodeRequest,
     UpdateProfileRequest,
     GenerateSampleListRequest,
+    SpeakRequest,
 )
 from core.helpers import save_list_if_valid
 from auth.supabase_auth import (
@@ -57,6 +59,10 @@ from data.db import (
     upsert_user_profile,
     generate_and_save_sample_lists,
     generate_and_save_sample_list,
+    get_anon_client,
+    find_tts_clip,
+    tts_clip_url,
+    get_or_create_tts_clip,
 )
 
 
@@ -311,6 +317,43 @@ def route_get_essentials_list(category: str, source_language: str, target_langua
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     return {"name": name, "list_type": list_type, "pairs": pairs}
+
+
+# ============================================================
+# SPEAKER BUTTON AUDIO
+# ============================================================
+# Clips are shared by all users and cached by (language, voice, normalised
+# text). GET only looks a clip up (no login, so signed-out Essentials quizzes
+# can play audio that exists); POST generates a missing one (login required,
+# per-user and daily limits). The app plays the returned file URL.
+
+@app.get("/tts")
+def route_get_tts_clip(language: str, text: str):
+    if language not in LANGUAGE_CODES or not normalise_text(text):
+        raise HTTPException(status_code=400, detail="Unsupported language or empty text")
+    client = get_anon_client()
+    clip = find_tts_clip(client, clip_key(language, text))
+    if clip is None:
+        raise HTTPException(status_code=404, detail="No audio for this word yet")
+    return {"key": clip["key"], "url": tts_clip_url(client, clip["path"]), "cached": True}
+
+
+@app.post("/tts")
+def route_create_tts_clip(
+    request: SpeakRequest,
+    current_user_id: str = Depends(get_current_user_id),
+    client=Depends(get_db_client),
+):
+    try:
+        return get_or_create_tts_clip(client, current_user_id, request.language, request.text)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except TTSLimitError as exc:
+        raise HTTPException(status_code=429, detail=str(exc)) from exc
+    except TTSQuotaError as exc:
+        # Gemini itself is over its quota (per minute or per day): not the
+        # user's fault and worth retrying later.
+        raise HTTPException(status_code=503, detail="Audio is busy right now. Try again in a minute.") from exc
 
 
 @app.put("/lists/{list_id}")
