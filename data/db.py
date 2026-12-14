@@ -37,6 +37,12 @@ def get_authed_client(access_token) -> Client:
     """
     client = create_client(url, key)
     client.postgrest.auth(access_token)
+    # Storage requests need the caller's JWT too (postgrest.auth only covers
+    # database queries); without it Storage sees the anon role and its
+    # "signed-in users only" policies reject the upload.
+    bearer = f"Bearer {access_token}"
+    client.storage._headers["Authorization"] = bearer
+    client.storage.session.headers["Authorization"] = bearer
     return client
 
 
