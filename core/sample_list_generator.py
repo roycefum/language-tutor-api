@@ -8,7 +8,7 @@ def generate_sample_pairs(category_key: str, source_language: str, target_langua
     category is a hand-written, reviewed table in this repo — nothing is
     generated or translated at request time, so this is instant and free:
     - everyday lists (core/everyday_lists.py) are assembled from the two
-      matching language columns, so any pair of the three supported languages
+      matching language columns, so any pair of the four supported languages
       works;
     - grammar lists (core/grammar_lists.py) are per target language, and
       source_language only matters to the caller.

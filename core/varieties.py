@@ -1,5 +1,5 @@
-# Which regional variety of each language the app writes in. Spanish, French
-# and English all differ by region in vocabulary, spelling and forms of address
+# Which regional variety of each language the app writes in. Spanish, French,
+# Portuguese and English all differ by region in vocabulary, spelling and forms of address
 # (Spain's coche/ordenador/vosotros against Latin America's carro/computadora/
 # ustedes), and a model left to choose will mix them — a question about one
 # word can pick up "departamento" or "celular" along the way. Naming the
@@ -12,6 +12,7 @@
 VARIETY_BY_LANGUAGE = {
     "Spanish": "Spanish as spoken in Spain",
     "French": "French as spoken in France",
+    "Portuguese": "European Portuguese as spoken in Portugal",
 }
 
 

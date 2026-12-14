@@ -35,6 +35,8 @@ SAMPLE_CATEGORY_META = {
     "indefinites": ("Indefinites", "grammar"),
     "conjunctions": ("Conjunctions", "grammar"),
     "prepositions": ("Prepositions", "grammar"),
+    # Portuguese only: preposition + article/demonstrative/pronoun (do, no, ao, naquele ...).
+    "contractions": ("Contractions", "grammar"),
 }
 
 # Where a language's own grammar uses a different name for a category, the
@@ -42,6 +44,7 @@ SAMPLE_CATEGORY_META = {
 # prepositional pronouns in Spanish grammar.
 TARGET_NAME_OVERRIDES = {
     ("stressed_pronouns", "Spanish"): "Prepositional Pronouns",
+    ("stressed_pronouns", "Portuguese"): "Prepositional Pronouns",
 }
 
 
@@ -70,6 +73,7 @@ CATEGORY_LEVEL = {
     "object_pronouns": "intermediate",
     "reflexive_pronouns": "intermediate",
     "negatives": "beginner",
+    "contractions": "intermediate",
     "indefinites": "intermediate",
     "prepositions": "intermediate",
     "relative_pronouns": "advanced",

@@ -2,7 +2,7 @@
 # tense selector — only meaningful for a "verb" list (see list_type on
 # vocab_lists). Mirrored on the frontend (a duplicated list, same pattern
 # already used for CEFR levels) so the picker doesn't need a network call.
-# English, Spanish, and French for now — other languages can be added here
+# English, Spanish, French and Portuguese for now — other languages can be added here
 # later without touching the generation logic that reads this.
 TENSES_BY_LANGUAGE = {
     "Spanish": [
@@ -13,6 +13,17 @@ TENSES_BY_LANGUAGE = {
         {"value": "conditional", "label": "Conditional (condicional)"},
         {"value": "present_subjunctive", "label": "Present Subjunctive (presente de subjuntivo)"},
         {"value": "present_perfect", "label": "Present Perfect (pretérito perfecto)"},
+    ],
+    "Portuguese": [
+        {"value": "present", "label": "Present (presente)"},
+        {"value": "preterite", "label": "Preterite (pretérito perfeito)"},
+        {"value": "imperfect", "label": "Imperfect (pretérito imperfeito)"},
+        {"value": "pluperfect", "label": "Pluperfect (pretérito mais-que-perfeito)"},
+        {"value": "future", "label": "Future (futuro)"},
+        {"value": "conditional", "label": "Conditional (condicional)"},
+        {"value": "present_subjunctive", "label": "Present Subjunctive (presente do conjuntivo)"},
+        {"value": "future_subjunctive", "label": "Future Subjunctive (futuro do conjuntivo)"},
+        {"value": "personal_infinitive", "label": "Personal Infinitive (infinitivo pessoal)"},
     ],
     "English": [
         {"value": "present_simple", "label": "Present Simple"},
