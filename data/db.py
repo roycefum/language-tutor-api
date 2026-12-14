@@ -1,6 +1,7 @@
 import os
 import random
 from dotenv import load_dotenv
+from postgrest import ReturnMethod
 from supabase import create_client, Client
 from datetime import datetime, timedelta, timezone
 
@@ -747,7 +748,9 @@ def get_or_create_tts_clip(client, user_id, language, text):
     if usage["user"] >= PER_USER_DAILY_LIMIT:
         raise TTSLimitError("You've reached today's limit for new audio. Try again tomorrow.")
 
-    client.table("tts_requests").insert({"user_id": user_id}).execute()
+    # Don't ask for the row back: users may insert into this log but not read
+    # it (so they can't see each other's usage), and a read-back needs SELECT.
+    client.table("tts_requests").insert({"user_id": user_id}, returning=ReturnMethod.minimal).execute()
     wav, seconds = synthesize(language, text)
 
     path = f"{language}/{clip_id}.wav"
