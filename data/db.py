@@ -1,3 +1,4 @@
+import base64
 import os
 import random
 import time
@@ -10,7 +11,7 @@ from core.sample_list_generator import generate_sample_pairs
 from core.sample_lists import SAMPLE_CATEGORY_META, STARTER_CATEGORIES, category_name
 from core.exceptions import TTSLimitError
 from core.tts import (
-    DAILY_REQUEST_LIMIT, PER_USER_DAILY_LIMIT, TTS_VOICE,
+    DAILY_REQUEST_LIMIT, PER_USER_DAILY_LIMIT, voice_name,
     clip_key, normalise_text, synthesize,
 )
 from data.models import VocabListMeta
@@ -724,7 +725,36 @@ def get_tts_usage(client):
     }
 
 
-def get_or_create_tts_clip(client, user_id, language, text):
+def store_tts_clip(client, language, clip_id, text, wav, seconds):
+    """
+    Saves a generated clip: the file in storage, then the row that makes it findable.
+    Runs after the response has gone to the user (see get_or_create_tts_clip), so a
+    failure here only means the next play of this word generates it again.
+    Returns True if the clip was saved.
+    """
+    started = time.perf_counter()
+    path = f"{language}/{clip_id}.wav"
+    try:
+        try:
+            client.storage.from_(TTS_BUCKET).upload(path, wav, {"content-type": "audio/wav", "upsert": "false"})
+        except Exception as exc:  # noqa: BLE001
+            # Two people tapping the same new word at once: the other upload won, and its file is identical in effect.
+            if "exist" not in str(exc).lower() and "duplicate" not in str(exc).lower() and "409" not in str(exc):
+                raise
+        uploaded = time.perf_counter()
+        client.table("tts_clips").upsert(
+            {"key": clip_id, "language": language, "voice": voice_name(language), "text": text, "path": path, "seconds": round(seconds, 2)},
+            on_conflict="key",
+            ignore_duplicates=True,
+        ).execute()
+        print(f"TTS_STORE upload={uploaded - started:.2f}s clip_row={time.perf_counter() - uploaded:.2f}s", flush=True)
+        return True
+    except Exception as exc:  # noqa: BLE001
+        print(f"TTS_STORE failed after {time.perf_counter() - started:.2f}s: {str(exc)[:200]}", flush=True)
+        return False
+
+
+def get_or_create_tts_clip(client, user_id, language, text, defer=None):
     """
     The cached clip for this word, generating it once if it doesn't exist.
     Returns {"key", "url", "cached"}. Normalises the text first so "Pão ",
@@ -733,6 +763,12 @@ def get_or_create_tts_clip(client, user_id, language, text):
     up, and (from core.tts) TTSQuotaError / GeminiAPIError when Gemini itself
     fails or is over its quota. Both limits count every Gemini attempt,
     failed or not, because Gemini's own quota does.
+
+    With `defer` (e.g. FastAPI's BackgroundTasks.add_task), saving a new clip
+    (store_tts_clip) runs after the response and the response carries "audio"
+    (the WAV, base64) so the caller can play it at once; its "url" only works
+    once the save has finished. Without `defer` the clip is saved before
+    returning and the "url" works immediately (what older app builds expect).
     """
     from core.tts import LANGUAGE_CODES, MAX_TEXT_CHARS
 
@@ -775,25 +811,15 @@ def get_or_create_tts_clip(client, user_id, language, text):
         client.table("tts_requests").insert({"user_id": user_id}, returning=ReturnMethod.minimal).execute()
         mark("log_insert")
         wav, seconds = synthesize(language, text)
-        mark("gemini")
+        mark("synthesize")
 
+        save = defer or (lambda fn, *args: fn(*args))
+        save(store_tts_clip, client, language, clip_id, text, wav, seconds)
         path = f"{language}/{clip_id}.wav"
-        try:
-            client.storage.from_(TTS_BUCKET).upload(path, wav, {"content-type": "audio/wav", "upsert": "false"})
-        except Exception as exc:  # noqa: BLE001
-            # Two people tapping the same new word at once: the other upload won, and its file is identical in effect.
-            if "exist" not in str(exc).lower() and "duplicate" not in str(exc).lower() and "409" not in str(exc):
-                raise
-        mark("upload")
-        client.table("tts_clips").upsert(
-            {"key": clip_id, "language": language, "voice": TTS_VOICE, "text": text, "path": path, "seconds": round(seconds, 2)},
-            on_conflict="key",
-            ignore_duplicates=True,
-        ).execute()
-        mark("clip_row")
-        url = tts_clip_url(client, path)
-        mark("url")
-        return {"key": clip_id, "url": url, "cached": False}
+        clip = {"key": clip_id, "url": tts_clip_url(client, path), "cached": False}
+        if defer:
+            clip["audio"] = base64.b64encode(wav).decode("ascii")
+        return clip
     finally:
         print(f"TTS_TIMING total={time.perf_counter() - started:.2f}s {steps}", flush=True)
 

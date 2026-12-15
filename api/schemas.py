@@ -131,6 +131,9 @@ class SpeakRequest(BaseModel):
     # normalises the text (trim, collapse spaces, NFC, lowercase) before use.
     language: str
     text: str
+    # Newer app builds set this: a new clip is sent back as audio and saved after
+    # the response, instead of being saved first and fetched by URL.
+    return_audio: bool = False
 
 
 

@@ -1,4 +1,4 @@
-from fastapi import FastAPI, Request, Depends, HTTPException
+from fastapi import FastAPI, Request, Depends, HTTPException, BackgroundTasks
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 from fastapi.security import HTTPAuthorizationCredentials
@@ -359,11 +359,14 @@ def route_get_tts_clip(language: str, text: str):
 @app.post("/tts")
 def route_create_tts_clip(
     request: SpeakRequest,
+    background_tasks: BackgroundTasks,
     current_user_id: str = Depends(get_current_user_id),
     client=Depends(get_db_client),
 ):
     try:
-        return get_or_create_tts_clip(client, current_user_id, request.language, request.text)
+        return get_or_create_tts_clip(
+            client, current_user_id, request.language, request.text, defer=background_tasks.add_task if request.return_audio else None
+        )
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     except TTSLimitError as exc:
