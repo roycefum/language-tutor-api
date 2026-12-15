@@ -1,3 +1,6 @@
+import hashlib
+import time
+
 from fastapi import Depends
 from fastapi.security import HTTPBearer, HTTPAuthorizationCredentials
 from auth.supabase_auth import get_user_from_token
@@ -30,3 +33,29 @@ def get_db_client(credentials: HTTPAuthorizationCredentials = Depends(bearer_sch
     could check.
     """
     return get_authed_client(credentials.credentials)
+
+
+# A short memory of tokens that Supabase just confirmed, for the two routes
+# the app calls in quick bursts (suggested translations, speaker audio). It
+# skips a Supabase round trip per call. The trade-off: a token that is revoked
+# (logout, ban, deleted account) still works here for up to CACHE_SECONDS.
+# Routes that change or delete data keep using get_current_user_id.
+CACHE_SECONDS = 30
+_MAX_CACHED = 1000
+_verified: dict[str, tuple[str, float]] = {}
+
+
+def get_current_user_id_cached(credentials: HTTPAuthorizationCredentials = Depends(bearer_scheme)) -> str:
+    """Like get_current_user_id, but trusts a Supabase check for CACHE_SECONDS.
+    Only a hash of the token is kept, and only successful checks are stored."""
+    now = time.monotonic()
+    key = hashlib.sha256(credentials.credentials.encode()).hexdigest()
+    hit = _verified.get(key)
+    if hit and now - hit[1] < CACHE_SECONDS:
+        return hit[0]
+    user_id = get_user_from_token(credentials.credentials).id
+    if len(_verified) >= _MAX_CACHED:
+        for k in [k for k, (_, t) in _verified.items() if now - t >= CACHE_SECONDS] or [next(iter(_verified))]:
+            _verified.pop(k, None)
+    _verified[key] = (user_id, now)
+    return user_id

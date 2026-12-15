@@ -39,7 +39,7 @@ from auth.supabase_auth import (
     reset_password,
     reset_password_with_code,
 )
-from api.deps import get_current_user_id, get_db_client, bearer_scheme
+from api.deps import get_current_user_id, get_current_user_id_cached, get_db_client, bearer_scheme
 from data.db import (
     create_quiz_session,
     update_quiz_session,
@@ -303,7 +303,7 @@ translate_limiter = RateLimiter(max_calls=30, window_seconds=60)
 
 
 @app.post("/translate-word")
-def route_translate_word(request: TranslateWordRequest, current_user_id: str = Depends(get_current_user_id)):
+def route_translate_word(request: TranslateWordRequest, current_user_id: str = Depends(get_current_user_id_cached)):
     word = " ".join(request.word.split())
     if not word or len(word) > MAX_WORD_LENGTH:
         raise HTTPException(status_code=400, detail="Invalid word")
@@ -360,7 +360,7 @@ def route_get_tts_clip(language: str, text: str):
 def route_create_tts_clip(
     request: SpeakRequest,
     background_tasks: BackgroundTasks,
-    current_user_id: str = Depends(get_current_user_id),
+    current_user_id: str = Depends(get_current_user_id_cached),
     client=Depends(get_db_client),
 ):
     try:
