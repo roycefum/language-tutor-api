@@ -1,5 +1,6 @@
 import os
 import random
+import time
 from dotenv import load_dotenv
 from postgrest import ReturnMethod
 from supabase import create_client, Client
@@ -743,33 +744,56 @@ def get_or_create_tts_clip(client, user_id, language, text):
     if len(text) > MAX_TEXT_CHARS:
         raise ValueError(f"Text is too long (max {MAX_TEXT_CHARS} characters)")
 
-    clip_id = clip_key(language, text)
-    existing = find_tts_clip(client, clip_id)
-    if existing:
-        return {"key": clip_id, "url": tts_clip_url(client, existing["path"]), "cached": True}
+    # Timing, in seconds per step, printed once per request (also when a step
+    # fails, so a stall shows where it happened). Remove once the slow first
+    # play of a word is understood.
+    steps = {}
+    clock = [time.perf_counter()]
 
-    usage = get_tts_usage(client)
-    if usage["total"] >= DAILY_REQUEST_LIMIT:
-        raise TTSLimitError("New audio can't be generated right now. Try again tomorrow.")
-    if usage["user"] >= PER_USER_DAILY_LIMIT:
-        raise TTSLimitError("You've reached today's limit for new audio. Try again tomorrow.")
+    def mark(name):
+        now = time.perf_counter()
+        steps[name] = round(now - clock[0], 2)
+        clock[0] = now
 
-    # Don't ask for the row back: users may insert into this log but not read
-    # it (so they can't see each other's usage), and a read-back needs SELECT.
-    client.table("tts_requests").insert({"user_id": user_id}, returning=ReturnMethod.minimal).execute()
-    wav, seconds = synthesize(language, text)
-
-    path = f"{language}/{clip_id}.wav"
+    started = time.perf_counter()
     try:
-        client.storage.from_(TTS_BUCKET).upload(path, wav, {"content-type": "audio/wav", "upsert": "false"})
-    except Exception as exc:  # noqa: BLE001
-        # Two people tapping the same new word at once: the other upload won, and its file is identical in effect.
-        if "exist" not in str(exc).lower() and "duplicate" not in str(exc).lower() and "409" not in str(exc):
-            raise
-    client.table("tts_clips").upsert(
-        {"key": clip_id, "language": language, "voice": TTS_VOICE, "text": text, "path": path, "seconds": round(seconds, 2)},
-        on_conflict="key",
-        ignore_duplicates=True,
-    ).execute()
-    return {"key": clip_id, "url": tts_clip_url(client, path), "cached": False}
+        clip_id = clip_key(language, text)
+        existing = find_tts_clip(client, clip_id)
+        mark("lookup")
+        if existing:
+            return {"key": clip_id, "url": tts_clip_url(client, existing["path"]), "cached": True}
+
+        usage = get_tts_usage(client)
+        mark("usage")
+        if usage["total"] >= DAILY_REQUEST_LIMIT:
+            raise TTSLimitError("New audio can't be generated right now. Try again tomorrow.")
+        if usage["user"] >= PER_USER_DAILY_LIMIT:
+            raise TTSLimitError("You've reached today's limit for new audio. Try again tomorrow.")
+
+        # Don't ask for the row back: users may insert into this log but not read
+        # it (so they can't see each other's usage), and a read-back needs SELECT.
+        client.table("tts_requests").insert({"user_id": user_id}, returning=ReturnMethod.minimal).execute()
+        mark("log_insert")
+        wav, seconds = synthesize(language, text)
+        mark("gemini")
+
+        path = f"{language}/{clip_id}.wav"
+        try:
+            client.storage.from_(TTS_BUCKET).upload(path, wav, {"content-type": "audio/wav", "upsert": "false"})
+        except Exception as exc:  # noqa: BLE001
+            # Two people tapping the same new word at once: the other upload won, and its file is identical in effect.
+            if "exist" not in str(exc).lower() and "duplicate" not in str(exc).lower() and "409" not in str(exc):
+                raise
+        mark("upload")
+        client.table("tts_clips").upsert(
+            {"key": clip_id, "language": language, "voice": TTS_VOICE, "text": text, "path": path, "seconds": round(seconds, 2)},
+            on_conflict="key",
+            ignore_duplicates=True,
+        ).execute()
+        mark("clip_row")
+        url = tts_clip_url(client, path)
+        mark("url")
+        return {"key": clip_id, "url": url, "cached": False}
+    finally:
+        print(f"TTS_TIMING total={time.perf_counter() - started:.2f}s {steps}", flush=True)
 
