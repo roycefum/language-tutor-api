@@ -1,7 +1,7 @@
 import hashlib
 import time
 
-from fastapi import Depends
+from fastapi import Depends, Request
 from fastapi.security import HTTPBearer, HTTPAuthorizationCredentials
 from auth.supabase_auth import get_user_from_token
 from data.db import get_authed_client
@@ -45,15 +45,17 @@ _MAX_CACHED = 1000
 _verified: dict[str, tuple[str, float]] = {}
 
 
-def get_current_user_id_cached(credentials: HTTPAuthorizationCredentials = Depends(bearer_scheme)) -> str:
+def get_current_user_id_cached(request: Request, credentials: HTTPAuthorizationCredentials = Depends(bearer_scheme)) -> str:
     """Like get_current_user_id, but trusts a Supabase check for CACHE_SECONDS.
     Only a hash of the token is kept, and only successful checks are stored."""
     now = time.monotonic()
     key = hashlib.sha256(credentials.credentials.encode()).hexdigest()
     hit = _verified.get(key)
     if hit and now - hit[1] < CACHE_SECONDS:
+        request.state.auth_note = "hit"  # for the TRANSLATE_TIMING log
         return hit[0]
     user_id = get_user_from_token(credentials.credentials).id
+    request.state.auth_note = f"miss {time.monotonic() - now:.2f}s"
     if len(_verified) >= _MAX_CACHED:
         for k in [k for k, (_, t) in _verified.items() if now - t >= CACHE_SECONDS] or [next(iter(_verified))]:
             _verified.pop(k, None)

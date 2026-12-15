@@ -1,3 +1,5 @@
+import time
+
 from fastapi import FastAPI, Request, Depends, HTTPException, BackgroundTasks
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
@@ -303,14 +305,26 @@ translate_limiter = RateLimiter(max_calls=30, window_seconds=60)
 
 
 @app.post("/translate-word")
-def route_translate_word(request: TranslateWordRequest, current_user_id: str = Depends(get_current_user_id_cached)):
+def route_translate_word(
+    request: TranslateWordRequest, http_request: Request, current_user_id: str = Depends(get_current_user_id_cached)
+):
     word = " ".join(request.word.split())
     if not word or len(word) > MAX_WORD_LENGTH:
         raise HTTPException(status_code=400, detail="Invalid word")
     if request.source_language not in LANGUAGE_CODES or request.target_language not in LANGUAGE_CODES:
         raise HTTPException(status_code=400, detail="Unknown language")
     translate_limiter.check(current_user_id)
-    return {"translation": translate_word(word, request.source_language, request.target_language)}
+    start = time.perf_counter()
+    translation = translate_word(word, request.source_language, request.target_language)
+    # Timing for slow-chip investigations: auth is the Supabase login check
+    # (hit = remembered, so free), model is the translation call itself
+    # (about 0 when the word was already remembered). Request size and network
+    # time before/after the server are not included.
+    print(
+        f"TRANSLATE_TIMING auth={getattr(http_request.state, 'auth_note', '?')} model={time.perf_counter() - start:.2f}s",
+        flush=True,
+    )
+    return {"translation": translation}
 
 
 @app.get("/essentials")
