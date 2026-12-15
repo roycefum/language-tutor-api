@@ -492,6 +492,7 @@ def route_generate_question_batch(request: GenerateQuestionsRequest):
         request.flip,
         request.focus,
         request.list_type,
+        request.verb_mode,
     )
     return result
 

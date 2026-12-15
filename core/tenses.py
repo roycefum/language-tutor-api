@@ -12,6 +12,7 @@ TENSES_BY_LANGUAGE = {
         {"value": "future", "label": "Future (futuro)"},
         {"value": "conditional", "label": "Conditional (condicional)"},
         {"value": "present_subjunctive", "label": "Present Subjunctive (presente de subjuntivo)"},
+        {"value": "past_subjunctive", "label": "Past Subjunctive (imperfecto de subjuntivo)"},
         {"value": "present_perfect", "label": "Present Perfect (pretérito perfecto)"},
     ],
     "Portuguese": [
@@ -22,6 +23,7 @@ TENSES_BY_LANGUAGE = {
         {"value": "future", "label": "Future (futuro)"},
         {"value": "conditional", "label": "Conditional (condicional)"},
         {"value": "present_subjunctive", "label": "Present Subjunctive (presente do conjuntivo)"},
+        {"value": "past_subjunctive", "label": "Past Subjunctive (pretérito imperfeito do conjuntivo)"},
         {"value": "future_subjunctive", "label": "Future Subjunctive (futuro do conjuntivo)"},
         {"value": "personal_infinitive", "label": "Personal Infinitive (infinitivo pessoal)"},
     ],
@@ -40,6 +42,7 @@ TENSES_BY_LANGUAGE = {
         {"value": "future", "label": "Future (futur simple)"},
         {"value": "conditional", "label": "Conditional (conditionnel)"},
         {"value": "present_subjunctive", "label": "Present Subjunctive (subjonctif présent)"},
+        {"value": "past_subjunctive", "label": "Past Subjunctive (subjonctif passé)"},
         {"value": "pluperfect", "label": "Pluperfect (plus-que-parfait)"},
     ],
 }

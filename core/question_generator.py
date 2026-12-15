@@ -1,11 +1,12 @@
 import json
+import random
 import re
 from google import genai
 from google.genai import types
 from dotenv import load_dotenv
 from pydantic import BaseModel
 from typing import List
-from data.models import Question,QuestionBatch,PatternAnalysis
+from data.models import Question,QuestionBatch,PatternAnalysis,GeneratedBatch
 from core.exceptions import GeminiAPIError
 from core.cefr import get_cefr_guidance, DEFAULT_CEFR_LEVEL
 from core.tenses import get_tense_labels, TENSES_BY_LANGUAGE
@@ -102,6 +103,67 @@ def _verb_parenthetical_missing(question):
 def _verb_tense_mismatch(question, verb_tenses):
     return bool(verb_tenses) and bool(question.tense) and question.tense not in verb_tenses
 
+
+# With several tenses selected, the code (not the model) decides which tense
+# each question is in: the tenses are repeated to fill the batch and shuffled,
+# so every selected tense gets a near-equal share and the model never drifts
+# to its favourites (present and future). The assignment is by position — one
+# entry per pair, in the same order as the pairs.
+def _assign_tenses(count, tense_values):
+    sequence = (tense_values * (count // len(tense_values) + 1))[:count]
+    random.shuffle(sequence)
+    return sequence
+
+
+# Left to itself the model writes every verb question in the same few shapes
+# ("Ayer por la tarde, ...", "Cuando éramos pequeños, ...", "El profesor nos
+# pidió que ..."): telling it to vary did not help, because the habit is
+# stronger than the instruction. So the variety is assigned in code, like the
+# tenses are: each pair gets a sentence shape and a setting picked at random,
+# no repeats until the lists run out. Both lists describe structure and
+# situation in plain English principles, never words of any one language, so
+# they work for every target language.
+SENTENCE_SHAPES = [
+    # Most shapes use a "companion verb": a second verb, already conjugated and
+    # visible in the sentence, whose tense relates naturally to the blank's
+    # (a background situation and the event that happens in it or interrupts
+    # it; a main verb that triggers a mood). That relationship is how people
+    # really signal a tense, and it leaves far fewer sentences where two
+    # tenses fit than a bare time word does.
+    "a companion verb in a clause BEFORE the blank: it sets up the situation, then the blank follows",
+    "a companion verb in a clause AFTER the blank, so the blank comes first and the companion explains it",
+    "two clauses joined by a connector (such as but, because, so, while, when, and then), the companion in one and the blank in the other",
+    "two short sentences: the first contains the companion verb and sets the scene, the second contains the blank",
+    "a line of dialogue: the speaker's own sentence contains both the companion verb and the blank",
+    "a question put to someone, containing a companion verb that sets up the context for the blank",
+    "a main clause whose companion verb governs the blank (for example a verb of wishing, asking, doubting or feeling that is followed by the blank)",
+    "starts with a time or condition phrase that signals the tense, then the main clause",
+]
+SENTENCE_SETTINGS = [
+    "home and family", "work or an office", "school or study", "travel or a trip", "shopping",
+    "a restaurant or cooking", "health or the doctor", "sport or a hobby", "friends and a night out",
+    "the city and getting around", "nature, countryside or weather", "technology or the news",
+]
+
+
+def _assign_variety(count):
+    def deal(options):
+        pool = []
+        while len(pool) < count:
+            round_ = options[:]
+            random.shuffle(round_)
+            pool.extend(round_)
+        return pool[:count]
+    return list(zip(deal(SENTENCE_SHAPES), deal(SENTENCE_SETTINGS)))
+
+
+# "Choose the tense" quizzes: the model reports any OTHER selected tense that
+# would also be a correct completion of its sentence. Any such tense means two
+# answers are right, so the question is regenerated. Ignores tenses that
+# aren't in the selection and the assigned one itself.
+def _other_tenses_that_fit(question, selected_tenses, assigned_tense):
+    return [t for t in (question.other_tenses_that_fit or []) if t in selected_tenses and t != assigned_tense]
+
 # A grammar word (pronoun, preposition, conjunction, ...) only has one correct
 # form because of what surrounds the blank, so the question needs context —
 # usually an earlier clause or sentence naming the referent or the relationship
@@ -176,7 +238,7 @@ def question_generator (source_term: str, target_term: str, source_language: str
     return _repair_question(response.parsed)
 
 
-def generate_question_batch (pairs:list[dict], source_language: str, target_language:str,batch_size:int, level:str = DEFAULT_CEFR_LEVEL, verb_tenses: list[str] | None = None, flip: bool = False, focus: str | None = None, list_type: str = "vocab", _retries_left: int = 4) -> QuestionBatch:
+def generate_question_batch (pairs:list[dict], source_language: str, target_language:str,batch_size:int, level:str = DEFAULT_CEFR_LEVEL, verb_tenses: list[str] | None = None, flip: bool = False, focus: str | None = None, list_type: str = "vocab", verb_mode: str = "conjugate", _assigned_tenses: list[str] | None = None, _retries_left: int = 4) -> QuestionBatch:
 
     cefr_guidance = get_cefr_guidance(level)
     # Every tense value valid for this language, not just the requested ones
@@ -190,7 +252,21 @@ def generate_question_batch (pairs:list[dict], source_language: str, target_lang
     # tenses, unconditionally) — both are really the same instruction,
     # "conjugate within this set," just with a set of size 1 or more, so
     # there's no need for them to be two separate code paths.
-    tense_labels = get_tense_labels(target_language, verb_tenses or [])
+    valid_tenses = [value for value in (verb_tenses or []) if value in all_tense_values]
+    # Only offered for a contrast of moods (at least one subjunctive tense and
+    # at least one other tense): a governing verb really does decide that. The
+    # contrasts between two indicative tenses (e.g. preterite and imperfect)
+    # often have two defensible answers, so they stay conjugation-only.
+    has_subjunctive = any(v.endswith("_subjunctive") for v in valid_tenses)
+    has_other = any(not v.endswith("_subjunctive") for v in valid_tenses)
+    choose_mode = list_type == "verb" and verb_mode == "choose" and has_subjunctive and has_other
+    # One tense per pair, decided here (see _assign_tenses). A retry for a
+    # single pair passes its tense back in so it keeps the same assignment.
+    if list_type == "verb" and valid_tenses:
+        assigned_tenses = _assigned_tenses or _assign_tenses(len(pairs), valid_tenses)
+    else:
+        assigned_tenses = None
+    tense_labels = get_tense_labels(target_language, valid_tenses)
     if len(tense_labels) == 1:
         tense_instruction = (
             f'For every VERB pair in this batch (see the Verb conjugation guidance below), conjugate it '
@@ -199,21 +275,77 @@ def generate_question_batch (pairs:list[dict], source_language: str, target_lang
             f'identical.'
         )
     elif len(tense_labels) > 1:
-        # Without an explicit menu, the model left to "vary the tense" on
-        # its own defaults to whichever tenses are most common in ordinary
-        # writing (present and future), so a multi-tense quiz was never
-        # actually landing on the others. Naming exactly the chosen tenses,
-        # the same way a single selection names its one tense, fixes that
-        # the same way the earlier verb-conjugation and parenthetical
-        # fixes did: give the model the concrete list instead of a vague
-        # instruction.
+        # Each pair is given its own tense (see _assign_tenses) instead of
+        # leaving "spread across these" to the model, which defaulted to the
+        # most common tenses and left the others untested.
+        assignment = "; ".join(
+            f"pair {n}: {label}"
+            for n, label in enumerate(get_tense_labels(target_language, assigned_tenses), start=1)
+        )
         tense_instruction = (
-            f'For every VERB pair in this batch (see the Verb conjugation guidance below), spread the questions '
-            f'across these selected tenses/moods — draw from: {", ".join(tense_labels)}. Do not let more than '
-            f'about a third of this batch\'s verb questions land on any single one of them.'
+            f'For every VERB pair in this batch (see the Verb conjugation guidance below), conjugate it in the '
+            f'tense assigned to it here. The assignment is by position, pair 1 being the first pair in the list: '
+            f'{assignment}. Use exactly the assigned tense for each pair; do not swap or substitute. Still vary '
+            f'the subject/person across questions so they are not all identical.'
         )
     else:
         tense_instruction = ""
+
+    if list_type == "verb":
+        variety_plan = (
+            "Sentence plan, by position (pair 1 first). Follow it so the sentences do not all look alike. A "
+            "companion verb is a DIFFERENT verb, already conjugated and visible in the sentence, never the "
+            "bracketed verb itself; its tense must relate to the blank's tense the way a native speaker would "
+            "naturally pair them, so that it, not a guess, tells the learner which tense the blank needs: "
+        ) + "; ".join(
+            f"pair {n}: {shape}, set in {setting}"
+            for n, (shape, setting) in enumerate(_assign_variety(len(pairs)), start=1)
+        ) + "."
+    else:
+        variety_plan = ""
+
+    if choose_mode:
+        # The learner is NOT told the tense: working out which one the sentence
+        # needs is the skill being tested, so the sentence has to carry the
+        # signal, and only for the assigned tense. Stated as principles (what
+        # kinds of signal exist), never as per-language word lists.
+        selected_labels = ", ".join(tense_labels)
+        tense_signal_instruction = (
+            f"The learner is NOT told which tense or mood to use — working it out from the sentence is the skill "
+            f"being tested. So write each sentence so that its assigned tense, and none of the other tenses in "
+            f"this quiz ({selected_labels}), is the correct choice. Let the signal come from meaning and grammar "
+            f"the way a native speaker would naturally say it: when the action happens, whether it is a single "
+            f"completed event, a habit or a background situation, a hypothetical or unlikely condition, or a "
+            f"trigger such as a wish, doubt, emotion, request or 'if' clause that requires a particular mood. "
+            f"Prefer to let another verb in the sentence, already conjugated, carry the signal (for example a "
+            f"background situation that an event happens in, or a verb that requires a particular mood after it). "
+            f"Vary both the kind of signal and where it sits. A time expression at the start of the sentence "
+            f"is only one option, and no more than about one question in four may begin with one; the others "
+            f"can carry the signal mid-sentence or at the end, in a subordinate clause, in a preceding clause "
+            f"or a short second sentence that sets the scene, in a question, or in a line of dialogue. Also "
+            f"vary the subject and the sentence structure. Never name the tense in the question. If a signal would fit "
+            f"more than one tense in this quiz, rewrite the sentence until it fits only the assigned one, and "
+            f"avoid subject and verb combinations whose conjugated forms are identical in two of the selected "
+            f"tenses."
+        )
+        fits_instruction = (
+            f'7. In the "other_tenses_that_fit" field, list the exact value strings (from this list: '
+            f'{json.dumps(valid_tenses)}) of any OTHER selected tense that would also be a correct, natural way '
+            f'to complete this exact sentence with this subject and meaning. Be strict: judge the finished '
+            f'sentence as a learner would, who does not know the intended tense. Use an empty list when only the '
+            f'assigned tense fits.'
+        )
+    else:
+        tense_signal_instruction = (
+            "The learner is told which tense the quiz uses, so the sentence does NOT need a time expression "
+            "or any other clue to signal it. Write a natural sentence the way a native speaker would: a time "
+            "expression is optional, and when you use one it can go anywhere in the sentence, including the "
+            "end. No more than about one question in four should begin with a time expression, and the others "
+            "should not all open the same way; vary the subject/person and the "
+            "sentence structure across the batch. If the tense or mood is only used after a grammatical "
+            "trigger (as a subjunctive is), build that trigger naturally into the sentence."
+        )
+        fits_instruction = ""
 
     # Which regional variety the sentences are written in (empty if the
     # language has none configured) — see core/varieties.py.
@@ -300,18 +432,15 @@ def generate_question_batch (pairs:list[dict], source_language: str, target_lang
                    millas. (caminar)". This parenthetical is required on every single question in this batch, with
                    no exceptions. Do not use source_term anywhere in the question text.
                 5. {tense_instruction}
-                   The learner is told which tense the quiz uses, so the sentence does NOT need a time expression
-                   or any other clue to signal it. Write a natural sentence the way a native speaker would: a time
-                   expression is optional, and when you use one it can go anywhere in the sentence, including the
-                   end. Do not open every question with the same kind of phrase, and vary the subject/person and the
-                   sentence structure across the batch. If the tense or mood is only used after a grammatical
-                   trigger (as a subjunctive is), build that trigger naturally into the sentence.
+                   {tense_signal_instruction}
+                   {variety_plan}
                 6. Report which tense/mood the correct_answer you wrote is ACTUALLY in, in the "tense" field, as
                    the exact value string from this list: {json.dumps(all_tense_values)} — not the display label.
                    Report what the conjugated form really is, even if that isn't the tense required: an honest
                    report matters more than matching the request, because a mismatch gets the question
                    regenerated, while a false report tells the learner the wrong tense. This field must be set on
                    every question.
+                {fits_instruction}
 
                 {cefr_guidance}
                 This complexity guidance applies to the sentence surrounding the blank, not to which verb is
@@ -462,7 +591,7 @@ def generate_question_batch (pairs:list[dict], source_language: str, target_lang
         contents = prompt,
         config = types.GenerateContentConfig(
             response_mime_type= "application/json",
-            response_schema= QuestionBatch,
+            response_schema= GeneratedBatch,
             thinking_config = thinking_config
 
         )
@@ -472,7 +601,7 @@ def generate_question_batch (pairs:list[dict], source_language: str, target_lang
         raise GeminiAPIError(f"generate_question_batch failed: {e}") from e
 
 
-    questions = [_repair_question(q) for q in response.parsed.questions]
+    questions = [_repair_question(Question(**q.model_dump())) for q in response.parsed.questions]
     # The prompt guarantees "one question per pair, in the same order" —
     # zip by position rather than asking Gemini to echo an id back, which
     # would be both unreliable and unnecessary.
@@ -497,10 +626,19 @@ def generate_question_batch (pairs:list[dict], source_language: str, target_lang
                 and (
                     _verb_answer_is_bare_infinitive(question, pair)
                     or _verb_parenthetical_missing(question)
-                    or _verb_tense_mismatch(question, verb_tenses)
+                    or _verb_tense_mismatch(question, [assigned_tenses[i]] if assigned_tenses else [])
                 )
             )
-            if not needs_retry:
+            # A "choose the tense" question where a second selected tense also
+            # fits has two right answers. Regenerated once (not the full
+            # retry budget): this check is the costly one, and one more try
+            # clears most of them.
+            ambiguous = (
+                choose_mode
+                and not needs_retry
+                and bool(_other_tenses_that_fit(question, valid_tenses, assigned_tenses[i]))
+            )
+            if not (needs_retry or ambiguous):
                 continue
             try:
                 retried = generate_question_batch(
@@ -513,11 +651,17 @@ def generate_question_batch (pairs:list[dict], source_language: str, target_lang
                     flip,
                     focus,
                     list_type,
-                    _retries_left=_retries_left - 1,
+                    verb_mode,
+                    [assigned_tenses[i]] if assigned_tenses else None,
+                    _retries_left=0 if ambiguous else _retries_left - 1,
                 )
                 questions[i] = retried[0]
             except GeminiAPIError:
                 pass  # keep the original rather than fail the whole batch
+
+    for question in questions:
+        question.other_tenses_that_fit = None  # internal self-check, never sent on
+        question.tense_hidden = choose_mode
 
     return questions
 

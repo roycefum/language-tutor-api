@@ -22,11 +22,38 @@ class Question(BaseModel):
     # where tense doesn't apply, and for anything generated before this
     # field existed.
     tense: Optional[str] = None
+    # "Choose the tense" verb quizzes only: True when the learner is NOT told
+    # the tense up front, so the quiz screen hides the label until after the
+    # answer. Stamped by generate_question_batch(), never written by Gemini;
+    # stored with the question, so a resumed quiz behaves the same way.
+    tense_hidden: bool = False
+    # "Choose the tense" quizzes only, Gemini's self-check: any OTHER selected
+    # tenses that would also be a correct, natural answer to this exact
+    # sentence. A non-empty list means the question is ambiguous and gets
+    # regenerated; cleared before the question is returned.
+    other_tenses_that_fit: Optional[List[str]] = None
     # The pair's label ("subject pronoun, I, 1st person, singular"), shown above
     # a grammar question so the learner knows which form is wanted. Stamped by
     # generate_question_batch() from the pair, never written by Gemini; None
     # for every other list type and for flip questions.
     hint: Optional[str] = None
+
+# What Gemini is actually asked to write, as its response schema. A smaller
+# schema than Question on purpose: the model is billed for every token it
+# outputs, and fields that code stamps afterwards (vocab_pair_id, hint,
+# tense_hidden) would otherwise be written out as null/false in every single
+# question. generate_question_batch() turns each of these into a Question.
+class GeneratedQuestion(BaseModel):
+    question_text: str
+    correct_answer: str
+    skill_category: str
+    tense: Optional[str] = None
+    other_tenses_that_fit: Optional[List[str]] = None
+
+
+class GeneratedBatch(BaseModel):
+    questions: List[GeneratedQuestion]
+
 
 class QuestionBatch(BaseModel):
     questions: List[Question]

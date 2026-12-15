@@ -32,6 +32,13 @@ class GenerateQuestionsRequest(BaseModel):
     # list; verb_tenses alone can't tell these apart, since a vocab list
     # never sends any tenses at all.
     list_type: str = "vocab"
+    # Verb lists only. "conjugate": the learner is told each question's tense
+    # (shown above it) and tests the form. "choose": the tense is hidden and
+    # the sentence itself signals which of the selected tenses is needed, so
+    # the learner must pick the tense as well as conjugate it. Only for a
+    # contrast of moods (a subjunctive tense plus at least one other); any
+    # other selection behaves as "conjugate".
+    verb_mode: str = "conjugate"
 
 
 class SaveListRequest(VocabListMeta):

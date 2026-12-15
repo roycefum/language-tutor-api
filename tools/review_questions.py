@@ -195,6 +195,9 @@ def main():
                         help="language the learner already knows (default English, or Spanish when learning English)")
     parser.add_argument("--tenses", default="present",
                         help='comma-separated tense values (see core/tenses.py), or "all"')
+    parser.add_argument("--verb-mode", choices=["conjugate", "choose"], default="conjugate",
+                        help='verb mode only: "choose" hides the tense, so each sentence must signal which of '
+                             'the --tenses is needed (needs two or more)')
     parser.add_argument("--level", default="B1", help="CEFR level A1-C2")
     parser.add_argument("--count", type=int, default=None,
                         help="questions to write (default: 100, or the whole set for --wordset hard)")
@@ -310,7 +313,7 @@ def main():
     def work(index):
         chunk = chunks[index]
         batch = qg.generate_question_batch(
-            chunk, args.source, args.language, len(chunk), args.level, requested, False, None, args.mode
+            chunk, args.source, args.language, len(chunk), args.level, requested, False, None, args.mode, args.verb_mode
         )
         print(f"  batch {index + 1}/{len(chunks)} done", flush=True)
         return list(batch)
@@ -356,6 +359,7 @@ def main():
         "wordset": args.wordset,
         "category": args.category,
         "requested_tenses": requested,
+        "verb_mode": args.verb_mode if args.mode == "verb" else None,
         "model": (args.model or "default (as configured in code)")
         + (f", thinking {args.thinking}" if args.thinking else ""),
         "tokens": tokens,
