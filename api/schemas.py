@@ -132,3 +132,11 @@ class SpeakRequest(BaseModel):
     language: str
     text: str
 
+
+
+class TranslateWordRequest(BaseModel):
+    # One word or short phrase typed in a word-entry box, and the two
+    # languages of the list; the answer is a suggestion for the other box.
+    word: str
+    source_language: str
+    target_language: str

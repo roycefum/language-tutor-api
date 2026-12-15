@@ -5,6 +5,8 @@ from fastapi.security import HTTPAuthorizationCredentials
 from core.question_generator import generate_question_batch, analyze_last_quiz, split_quiz_evidence
 from core.sample_lists import SAMPLE_CATEGORY_META, STARTER_CATEGORIES, category_name, essentials_for
 from core.sample_list_generator import generate_sample_pairs
+from core.word_translator import translate_word, MAX_WORD_LENGTH
+from api.rate_limit import RateLimiter
 from core.exceptions import GeminiAPIError, AuthError, TTSLimitError
 from core.tts import TTSQuotaError, LANGUAGE_CODES, clip_key, normalise_text
 from data.models import VocabListMeta
@@ -25,6 +27,7 @@ from api.schemas import (
     UpdateProfileRequest,
     GenerateSampleListRequest,
     SpeakRequest,
+    TranslateWordRequest,
 )
 from core.helpers import save_list_if_valid
 from auth.supabase_auth import (
@@ -293,6 +296,21 @@ def route_generate_sample_list(
         # The tables don't cover this category / language pair.
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     return {"list_id": list_id}
+
+
+# Suggestions fire as people type, so cap how often one user can ask.
+translate_limiter = RateLimiter(max_calls=30, window_seconds=60)
+
+
+@app.post("/translate-word")
+def route_translate_word(request: TranslateWordRequest, current_user_id: str = Depends(get_current_user_id)):
+    word = " ".join(request.word.split())
+    if not word or len(word) > MAX_WORD_LENGTH:
+        raise HTTPException(status_code=400, detail="Invalid word")
+    if request.source_language not in LANGUAGE_CODES or request.target_language not in LANGUAGE_CODES:
+        raise HTTPException(status_code=400, detail="Unknown language")
+    translate_limiter.check(current_user_id)
+    return {"translation": translate_word(word, request.source_language, request.target_language)}
 
 
 @app.get("/essentials")
