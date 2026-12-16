@@ -9,7 +9,7 @@ from typing import List
 from data.models import Question,QuestionBatch,PatternAnalysis,GeneratedBatch
 from core.exceptions import GeminiAPIError
 from core.cefr import get_cefr_guidance, DEFAULT_CEFR_LEVEL
-from core.tenses import get_tense_labels, TENSES_BY_LANGUAGE
+from core.tenses import get_tense_labels, TENSES_BY_LANGUAGE, can_choose_tense, CUE_TYPES, CONTRAST_PAIRS
 from core.varieties import get_variety_instruction
 
 load_dotenv()
@@ -253,13 +253,13 @@ def generate_question_batch (pairs:list[dict], source_language: str, target_lang
     # "conjugate within this set," just with a set of size 1 or more, so
     # there's no need for them to be two separate code paths.
     valid_tenses = [value for value in (verb_tenses or []) if value in all_tense_values]
-    # Only offered for a contrast of moods (at least one subjunctive tense and
-    # at least one other tense): a governing verb really does decide that. The
-    # contrasts between two indicative tenses (e.g. preterite and imperfect)
-    # often have two defensible answers, so they stay conjugation-only.
-    has_subjunctive = any(v.endswith("_subjunctive") for v in valid_tenses)
-    has_other = any(not v.endswith("_subjunctive") for v in valid_tenses)
-    choose_mode = list_type == "verb" and verb_mode == "choose" and has_subjunctive and has_other
+    # Offered for a mood contrast (a governing verb decides that) or a listed
+    # contrast pair such as preterite/imperfect (core/tenses.py). Those pairs
+    # have no trigger word, so their questions are dealt a clear-cut cue type
+    # (cue_plan below); every other quiz is written freely.
+    choose_mode = (
+        list_type == "verb" and verb_mode == "choose" and can_choose_tense(target_language, valid_tenses)
+    )
     # One tense per pair, decided here (see _assign_tenses). A retry for a
     # single pair passes its tense back in so it keeps the same assignment.
     if list_type == "verb" and valid_tenses:
@@ -303,6 +303,29 @@ def generate_question_batch (pairs:list[dict], source_language: str, target_lang
         ) + "."
     else:
         variety_plan = ""
+
+    cue_plan = ""
+    if choose_mode and assigned_tenses:
+        paired = {t for pair in CONTRAST_PAIRS.get(target_language, []) for t in pair if all(x in valid_tenses for x in pair)}
+        used = {}
+        parts = []
+        for n, tense in enumerate(assigned_tenses, start=1):
+            options = CUE_TYPES.get(tense) if tense in paired else None
+            if not options:
+                continue
+            pool = used.setdefault(tense, [])
+            if not pool:
+                pool.extend(random.sample(options, len(options)))
+            parts.append(f"pair {n}: {pool.pop()}")
+        if parts:
+            cue_plan = (
+                "Cue plan for the tense contrast. For the pairs listed here, build the sentence around the "
+                "given kind of cue, so that the cue itself makes the assigned tense the only natural choice and "
+                "the other selected tenses would sound wrong or change the meaning. Use one or two short "
+                "sentences: an earlier sentence can set the scene or supply the cue (the blank may be in "
+                "either sentence). Keep the sentence natural, not strained. Do not mention or define the tense. "
+                + "; ".join(parts) + "."
+            )
 
     if choose_mode:
         # The learner is NOT told the tense: working out which one the sentence
@@ -434,6 +457,7 @@ def generate_question_batch (pairs:list[dict], source_language: str, target_lang
                 5. {tense_instruction}
                    {tense_signal_instruction}
                    {variety_plan}
+                   {cue_plan}
                 6. Report which tense/mood the correct_answer you wrote is ACTUALLY in, in the "tense" field, as
                    the exact value string from this list: {json.dumps(all_tense_values)} — not the display label.
                    Report what the conjugated form really is, even if that isn't the tense required: an honest

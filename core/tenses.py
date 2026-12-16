@@ -71,3 +71,46 @@ def get_tense_labels(target_language, tense_values):
     """
     labels = [get_tense_label(target_language, value) for value in tense_values]
     return [label for label in labels if label is not None]
+
+
+# Pairs of tenses a learner has to tell apart by meaning (not by a trigger
+# word), so "choose the tense" quizzes make sense for them. Keyed by language
+# because the tense values differ; the generation logic itself knows no
+# language. A mood contrast (a subjunctive tense against any other tense) is
+# always allowed and is not listed here. Mirrored in the app's types.ts.
+CONTRAST_PAIRS = {
+    "Spanish": [("preterite", "imperfect")],
+    "Portuguese": [("preterite", "imperfect")],
+    "French": [("passe_compose", "imperfect")],
+}
+
+
+def can_choose_tense(target_language, tense_values):
+    """True if the selection holds a mood contrast or a listed contrast pair."""
+    values = set(tense_values)
+    if any(v.endswith("_subjunctive") for v in values) and any(not v.endswith("_subjunctive") for v in values):
+        return True
+    return any(a in values and b in values for a, b in CONTRAST_PAIRS.get(target_language, []))
+
+
+# What can pin a tense down in a contrast pair, described as meaning (never as
+# words of any language). Only the clear-cut kinds are listed: measured runs
+# showed that habits ("always ..."), two simultaneous actions and plain states
+# often allow the other tense too, so they are left out on purpose. One is
+# dealt to each question of the pair, and ONLY for the pair: single tenses
+# and other combinations are written freely.
+CUE_TYPES = {
+    "preterite": [
+        "a single event completed at a stated or implied point (it happened and was over)",
+        "an action that suddenly interrupts something already going on, set up in a first sentence",
+        "one step in a sequence of events told in order",
+        "an action with a stated start, end or total duration that is now finished",
+        "a reaction or change that happened at one moment (a decision, a discovery, a realisation)",
+    ],
+    "imperfect": [
+        "an action already in progress when a different event, named in the same sentence or the next, interrupts it",
+        "an action in progress at a precise past moment named in the sentence, which another named event then interrupts",
+        "what someone was like or used to do during a stated stage of their childhood or youth",
+    ],
+}
+CUE_TYPES["passe_compose"] = CUE_TYPES["preterite"]
